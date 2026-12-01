@@ -29,12 +29,14 @@ public class EdgeGlowForm : Form
 
 	private Size targetSize;
 
+	protected override bool ShowWithoutActivation => true;
+
 	protected override CreateParams CreateParams
 	{
 		get
 		{
 			CreateParams createParams = base.CreateParams;
-			createParams.ExStyle |= 0x800A0;
+			createParams.ExStyle |= 0x800A0 | NoActivate.WS_EX_NOACTIVATE;
 			return createParams;
 		}
 	}

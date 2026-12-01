@@ -81,6 +81,11 @@ public class TalkBoxForm : Form
 			Activate();
 			input.Focus();
 		};
+		Activated += delegate
+		{
+			input.Focus();                              // 다른 창을 눌렀다 돌아와도 바로 이어서 입력
+			input.SelectionStart = input.TextLength;
+		};
 	}
 
 	private Button MakeButton(string text, int x, int y, int w)

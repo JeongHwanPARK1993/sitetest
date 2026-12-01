@@ -36,10 +36,12 @@ public class SpeechBubbleForm : Form
 		get
 		{
 			CreateParams createParams = base.CreateParams;
-			createParams.ExStyle |= 0x80000;
+			createParams.ExStyle |= 0x80000 | 0x80 | 0x20 | NoActivate.WS_EX_NOACTIVATE;   // 포커스 안 뺏고, 클릭은 뒤로 통과
 			return createParams;
 		}
 	}
+
+	protected override bool ShowWithoutActivation => true;
 
 	[DllImport("user32.dll", SetLastError = true)]
 	private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref MascotForm.POINTAPI pptDst, ref MascotForm.SIZEAPI psize, IntPtr hdcSrc, ref MascotForm.POINTAPI pptSrc, int crKey, ref MascotForm.BLENDFUNCTION pblend, int dwFlags);

@@ -30,12 +30,14 @@ public class RopeLineForm : Form
 
 	private float bottomDx;
 
+	protected override bool ShowWithoutActivation => true;
+
 	protected override CreateParams CreateParams
 	{
 		get
 		{
 			CreateParams createParams = base.CreateParams;
-			createParams.ExStyle |= 0x80000;
+			createParams.ExStyle |= 0x80000 | NoActivate.WS_EX_NOACTIVATE;
 			return createParams;
 		}
 	}

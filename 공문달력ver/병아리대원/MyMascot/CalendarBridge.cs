@@ -186,6 +186,10 @@ public static class CalendarBridge
 	public static void Poll(MascotForm mascot)
 	{
 		ReadSays();
+		if (mascot.TalkOpen)
+		{
+			return;                                     // 메모 입력 중엔 말·질문을 미룬다 (닫으면 이어서)
+		}
 		if (!asking && sayQueue.Count > 0 && !mascot.SpeechBusy)
 		{
 			string[] say = sayQueue.Dequeue();

@@ -486,6 +486,8 @@ public class MascotForm : Form
 		}
 	}
 
+	protected override bool ShowWithoutActivation => true;
+
 	private static double Clock => (double)Environment.TickCount / 1000.0;
 
 	public event Action<bool> FocusModeChanged;
@@ -563,6 +565,10 @@ public class MascotForm : Form
 
 	private void TrySpeak(string[] bank)
 	{
+		if (talkBox != null)
+		{
+			return;                                     // 메모 입력 중엔 혼잣말 안 함
+		}
 		if (speechCooldownTicks <= 0 && bank != null && bank.Length != 0)
 		{
 			ShowSpeech(RandomLine(bank), 3500);
@@ -1231,7 +1237,7 @@ public class MascotForm : Form
 			}
 		}
 		((Form)this).Location = new Point(x, y);
-		((Control)this).BringToFront();
+		NoActivate.Raise(this);
 		RedrawNow();
 	}
 
@@ -1321,7 +1327,7 @@ public class MascotForm : Form
 		ropeLine.PlaceAt(descendX + (int)Math.Round(num5), descendFromY + ropeArtTop, descendToY + ropeArtBottom);
 		DrawRopeAroundCharacter(0.0, 1.0);
 		((Control)ropeLine).Show();
-		((Control)this).BringToFront();
+		NoActivate.Raise(this);
 		RedrawNow();
 		return true;
 	}
@@ -1649,7 +1655,7 @@ public class MascotForm : Form
 				}
 			}
 			((Form)this).Location = new Point(x, y);
-			((Control)this).BringToFront();
+			NoActivate.Raise(this);
 			RedrawNow();
 		}
 		else if (state == MascotState.Walking)
@@ -2024,8 +2030,15 @@ public class MascotForm : Form
 				edgeGlow.FollowTarget(((Control)dlg).Bounds);
 			}
 		};
-		((Control)dlg).BringToFront();
-		((Form)dlg).Activate();
+		if (talkBox == null)                            // 메모 입력 중이면 입력창 포커스를 뺏지 않는다
+		{
+			((Control)dlg).BringToFront();
+			((Form)dlg).Activate();
+		}
+		else
+		{
+			NoActivate.Raise(dlg);
+		}
 		RedrawNow();
 	}
 
@@ -2099,7 +2112,13 @@ public class MascotForm : Form
 			talkBox.Activate();
 			return;
 		}
-		ShowSpeech("삐약! 무슨 할 말 있어요?", 3000);
+		speechTicksRemaining = 0;                       // 하던 말은 접고
+		if (!focusMode && !dragging && !isDriving && (state == MascotState.Walking || state == MascotState.Idle))
+		{
+			EnterState(MascotState.Idle);               // 입력하는 동안 제자리에서 기다린다
+			velX = 0;
+			stateTicksRemaining = Ticks(600000);
+		}
 		RedrawNow();
 		talkBox = new TalkBoxForm(delegate(string text)
 		{
@@ -2129,6 +2148,10 @@ public class MascotForm : Form
 		((Form)talkBox).FormClosed += (FormClosedEventHandler)delegate
 		{
 			talkBox = null;
+			if (state == MascotState.Idle && stateTicksRemaining > Ticks(30000))
+			{
+				stateTicksRemaining = Ticks(walkMode ? 3000 : 20000);
+			}
 		};
 		talkBox.ShowNear(((Control)this).Bounds);
 	}
@@ -2150,6 +2173,9 @@ public class MascotForm : Form
 	private Timer poseTimer;
 
 	public bool WalkMode => walkMode;
+
+	/// <summary>'무슨 할 말 있어요?' 입력창이 열려 있는가</summary>
+	public bool TalkOpen => talkBox != null;
 
 	/// <summary>돌아다니기 켜기/끄기. 끄면 제자리에 얌전히 서 있는다 (기본).</summary>
 	public void SetWalkMode(bool on)
@@ -2315,6 +2341,10 @@ public class MascotForm : Form
 
 	private void ShowSpeech(string text, int durationMs)
 	{
+		if (talkBox != null)
+		{
+			return;                                     // 메모 입력 중엔 말풍선을 띄우지 않는다 (입력창을 가리거나 포커스를 뺏지 않게)
+		}
 		speechText = text;
 		speechTicksRemaining = Ticks(durationMs);
 		speechCooldownTicks = Ticks(durationMs + 4000);
@@ -2539,7 +2569,7 @@ public class MascotForm : Form
 			}
 			if (flag2 || Environment.TickCount - lastBubbleFrontTick > 500)
 			{
-				((Control)speechBubble).BringToFront();
+				NoActivate.Raise(speechBubble);
 				lastBubbleFrontTick = Environment.TickCount;
 			}
 		}
