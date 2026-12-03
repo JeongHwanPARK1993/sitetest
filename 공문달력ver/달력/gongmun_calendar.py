@@ -2628,7 +2628,7 @@ class App:
                 messagebox.showwarning(APP_NAME, "압축 파일 안에서 바로 실행한 것 같아요.\n\n"
                                        "이대로 쓰면 적은 일정이 임시 폴더에 저장되어 사라질 수 있어요.\n"
                                        "압축을 푼 다음, 풀린 폴더 안의 '업무보조달력.exe' 를 실행해 주세요.", parent=self.root)
-            elif not self.store.events:
+            elif not self.store.events and not self.settings.get("skip_prev_data"):
                 self.check_previous_data(startup=True)
             core.make_backup()                          # 하루 한 번 자동 백업
         self._backup_ver = self.store.version
@@ -3585,6 +3585,12 @@ class App:
         self.store = core.Store(core.shared_path("공문일정.json"))
         self.lex = core.load_lexicon(core.data_path("용어사전.txt"))
         self._backup_ver = self.store.version
+        self._bridge_written = {}
+        w, dc = getattr(self, "widget", None), getattr(self, "deskcal", None)   # 켜는 중에는 아직 없다
+        if w is not None:                               # 위젯이 옛 설정 묶음을 붙잡고 있지 않게
+            w.cfg = self.settings.setdefault("widget", w.cfg)
+        if dc is not None:
+            dc.cfg = self.settings.setdefault("desk_cal", dc.cfg)
 
     def check_previous_data(self, startup=False, ask_always=False, parent=None):
         """일정이 비어 있으면 근처(압축을 한 겹 더 푼 바깥 폴더 등)와 자동 백업에서 예전 자료를 찾아 가져온다"""
@@ -3618,6 +3624,9 @@ class App:
                 messagebox.showinfo(APP_NAME, "예전 자료를 가져왔어요!\n일정 %d건, 공문 파일 %d개" % (len(self.store.events), copied),
                                     parent=parent)
                 return True
+        if startup:                                     # [아니요] 했으면 켤 때마다 묻지 않는다 (설정 > 자동화 > 예전 자료 찾기로 다시)
+            self.settings["skip_prev_data"] = True
+            core.patch_settings({"skip_prev_data": True})
         return False
 
     def restore_backup(self, parent=None):
@@ -4091,6 +4100,9 @@ class App:
                 self.chick_tell("brief", self.brief_text(greet=False))
 
     def add_spoken_memo(self, text):
+        text = (text or "").strip()[:200]
+        if not text:
+            return
         r = core.parse_memo(text)
         ev = {"date": r["date"].isoformat(), "time": r["time"], "kind": r["kind"], "title": r["title"][:80], "label": "",
               "memo": "🐥 병아리대원에게 말한 메모: " + text, "done": False, "done_at": "", "color": ""}
