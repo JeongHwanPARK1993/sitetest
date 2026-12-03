@@ -1626,3 +1626,143 @@ def _weekday_from(today, prefix, wd_name):
     if p in ("이번주", "금주", "이번"):
         return _next_weekday(today, wd, 0)
     return _next_weekday(today, wd)
+
+
+# ──────────────────────────────────────────────────────────────
+# 16. 자동 백업 · 예전 자료 찾기
+#     백업: %APPDATA%\업무보조달력\백업\2026-12-03\ (프로그램 폴더 밖이라 업데이트·폴더 삭제에도 남는다)
+#     예전 자료: 압축을 한 겹 더 풀었거나 다른 곳에 풀어서 일정이 안 보일 때 근처 폴더에서 찾아 가져온다
+# ──────────────────────────────────────────────────────────────
+BACKUP_FILES = ("공문일정.json", "설정.json", "용어사전.txt")
+BACKUP_KEEP_DAYS = 14
+
+
+def data_dir():
+    return os.path.dirname(data_path("x"))
+
+
+def backup_root():
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "업무보조달력", "백업")
+
+
+def _count_events(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return len(data) if isinstance(data, list) else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def make_backup(force=False):
+    """오늘 백업을 만든다 (하루 한 번, force=True 면 다시). 일정이 비어 있으면 백업하지 않는다(멀쩡한 백업을 덮지 않게).
+    돌려주는 값: 백업 폴더 또는 None"""
+    events = shared_path("공문일정.json")
+    if _count_events(events) == 0:
+        return None
+    day = os.path.join(backup_root(), dt.date.today().isoformat())
+    if os.path.isdir(day) and not force:
+        return day
+    try:
+        os.makedirs(day, exist_ok=True)
+        for name in BACKUP_FILES:
+            src = shared_path(name) if name == "공문일정.json" else data_path(name)
+            if os.path.isfile(src):
+                shutil.copy2(src, os.path.join(day, name))
+        with open(os.path.join(day, "원래위치.txt"), "w", encoding="utf-8") as f:
+            f.write(data_dir() + "\n")
+        old = sorted(d for d in os.listdir(backup_root()) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d))
+        for d in old[:-BACKUP_KEEP_DAYS]:                # 2주치만 남긴다
+            shutil.rmtree(os.path.join(backup_root(), d), ignore_errors=True)
+        return day
+    except OSError:
+        return None
+
+
+def list_backups():
+    """[(폴더, 날짜, 일정 수)] 최신 순"""
+    root = backup_root()
+    out = []
+    try:
+        for d in sorted(os.listdir(root), reverse=True):
+            p = os.path.join(root, d)
+            n = _count_events(os.path.join(p, "공문일정.json"))
+            if n:
+                out.append((p, d, n))
+    except OSError:
+        pass
+    return out
+
+
+def find_previous_data():
+    """지금 폴더에 일정이 없을 때, 근처에서 예전 자료를 찾는다. [(폴더, 일정 수, 설명)] 일정 많은 순"""
+    here = os.path.normcase(os.path.abspath(data_dir()))
+    cands = []
+    parent = os.path.dirname(data_dir())
+    cands.append(parent)                                 # 압축을 한 겹 더 풀었을 때: 바로 위 폴더
+    try:
+        for d in os.listdir(data_dir()):                 # 반대로 한 겹 안쪽
+            cands.append(os.path.join(data_dir(), d))
+    except OSError:
+        pass
+    home = os.path.expanduser("~")
+    for base in ("Desktop", "바탕 화면", "Documents", "문서", "Downloads", "다운로드", ""):
+        for sub in ("업무보조달력", os.path.join("업무보조달력", "업무보조달력"), "공문달력", "GongmunCalendar"):
+            cands.append(os.path.join(home, base, sub))
+    od = os.environ.get("OneDrive")
+    if od:
+        for base in ("Desktop", "바탕 화면", "Documents", "문서"):
+            cands.append(os.path.join(od, base, "업무보조달력"))
+    found, seen = [], set()
+    for c in cands:
+        key = os.path.normcase(os.path.abspath(c))
+        if key == here or key in seen or not os.path.isdir(c):
+            continue
+        seen.add(key)
+        for name, why in (("공문일정.json", ""), ("공문일정.json.bak", " (깨져서 따로 둔 파일)")):
+            n = _count_events(os.path.join(c, name))
+            if n:
+                found.append((c, n, "예전 프로그램 폴더" + why, name))
+                break
+    if _count_events(data_path("공문일정.json.bak")):    # 지금 폴더에 깨져서 따로 둔 파일
+        found.append((data_dir(), _count_events(data_path("공문일정.json.bak")), "이 폴더의 백업(.bak)", "공문일정.json.bak"))
+    found.sort(key=lambda x: -x[1])
+    for p, d, n in list_backups()[:1]:
+        found.append((p, n, "자동 백업 (%s)" % d, "공문일정.json"))
+    return found
+
+
+def import_data(src, events_name="공문일정.json"):
+    """예전 자료 폴더에서 일정 · 설정 · 용어사전 · 공문정리 폴더를 지금 폴더로 복사한다 (있는 공문 파일은 그대로 둠).
+    돌려주는 값: 복사한 공문 파일 수"""
+    make_backup(force=True)                              # 혹시 모르니 지금 상태도 백업
+    shutil.copy2(os.path.join(src, events_name), shared_path("공문일정.json"))
+    for name in ("설정.json", "용어사전.txt"):
+        p = os.path.join(src, name)
+        if os.path.isfile(p):
+            shutil.copy2(p, data_path(name))
+    copied = 0
+    for folder in (ARCHIVE_DIR, "공문보관"):
+        s_root = os.path.join(src, folder)
+        if not os.path.isdir(s_root):
+            continue
+        for root, _, files in os.walk(s_root):
+            rel = os.path.relpath(root, src)
+            dst_dir = os.path.join(os.path.dirname(shared_path("x")), rel)
+            os.makedirs(dst_dir, exist_ok=True)
+            for f in files:
+                dst = os.path.join(dst_dir, f)
+                if not os.path.exists(dst):
+                    shutil.copy2(os.path.join(root, f), dst)
+                    copied += 1
+    return copied
+
+
+def running_from_temp():
+    """압축 파일 안에서 바로 실행했는가 (임시 폴더에서 실행 → 자료가 사라진다)"""
+    if not sys.platform.startswith("win"):
+        return False
+    p = os.path.normcase(data_dir())
+    tmp = os.path.normcase(os.environ.get("TEMP", "") or os.environ.get("TMP", ""))
+    return bool(tmp) and p.startswith(tmp)

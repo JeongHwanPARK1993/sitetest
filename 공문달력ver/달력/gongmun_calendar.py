@@ -913,6 +913,22 @@ class SettingsDialog:
         if not gs.autostart_supported():
             cb.state(["disabled"])
             ttk.Label(p, text="(윈도우에서만 쓸 수 있어요)", style="Sub.TLabel").grid(row=5, column=0, columnspan=3, sticky="w", padx=22)
+        bf = ttk.LabelFrame(p, text=" 💾 자료 · 자동 백업 ", padding=10)
+        bf.grid(row=6, column=0, columnspan=3, sticky="we", pady=(18, 0))
+        n_ev = len(self.app.store.events)
+        ttk.Label(bf, text="자료 위치:  %s   (일정 %d건)" % (os.path.dirname(core.shared_path("공문일정.json")), n_ev),
+                  wraplength=560).pack(anchor="w")
+        bk = core.list_backups()
+        ttk.Label(bf, style="Sub.TLabel", wraplength=560, text=(
+            "매일 일정 · 설정 · 용어사전을 프로그램 폴더 밖(%s)에 2주치 보관해요.  최근 백업: %s" %
+            (core.backup_root(), ("%s (%d건)" % (bk[0][1], bk[0][2])) if bk else "아직 없음"))).pack(anchor="w", pady=(4, 6))
+        br = ttk.Frame(bf)
+        br.pack(anchor="w")
+        ttk.Button(br, text="📂 자료 폴더 열기",
+                   command=lambda: open_with_default_app(os.path.dirname(core.shared_path("공문일정.json")))).pack(side="left")
+        ttk.Button(br, text="🗄 백업 폴더 열기", command=self.open_backup_dir).pack(side="left", padx=6)
+        ttk.Button(br, text="↩ 백업에서 되살리기", command=lambda: self.app.restore_backup(parent=self.win)).pack(side="left")
+        ttk.Button(br, text="🔍 예전 자료 찾기", command=lambda: self.app.check_previous_data(ask_always=True, parent=self.win)).pack(side="left", padx=6)
 
         # ---- 위젯
         p = page(" 🧩 위젯 ")
@@ -994,6 +1010,10 @@ class SettingsDialog:
         ttk.Button(bar, text="저장", style="Accent.TButton", command=self.save).pack(side="right")
         ttk.Button(bar, text="취소", command=win.destroy).pack(side="right", padx=6)
         nb.select(self.TABS.index(tab) if tab in self.TABS else 0)
+
+    def open_backup_dir(self):
+        os.makedirs(core.backup_root(), exist_ok=True)
+        open_with_default_app(core.backup_root())
 
     def browse(self, var):
         path = filedialog.askdirectory(parent=self.win, initialdir=var.get() or None)
@@ -2603,6 +2623,15 @@ class App:
         self.share_ok = core.set_shared_dir(self.settings.get("shared_dir", "")) or not self.settings.get("shared_dir")
         self.store = core.Store(core.shared_path("공문일정.json"))
         self.lex = core.load_lexicon(core.data_path("용어사전.txt"))
+        if not App.SELFTEST:
+            if core.running_from_temp():
+                messagebox.showwarning(APP_NAME, "압축 파일 안에서 바로 실행한 것 같아요.\n\n"
+                                       "이대로 쓰면 적은 일정이 임시 폴더에 저장되어 사라질 수 있어요.\n"
+                                       "압축을 푼 다음, 풀린 폴더 안의 '업무보조달력.exe' 를 실행해 주세요.", parent=self.root)
+            elif not self.store.events:
+                self.check_previous_data(startup=True)
+            core.make_backup()                          # 하루 한 번 자동 백업
+        self._backup_ver = self.store.version
         self.today = dt.date.today()
         self.year, self.month = self.today.year, self.today.month
         self.selected = self.today
@@ -3546,7 +3575,101 @@ class App:
                 except Exception:
                     pass
 
+    SELFTEST = False
+
+    def reload_data(self):
+        """자료를 가져오거나 되살린 뒤 설정 · 일정을 다시 읽는다"""
+        self.settings = core.load_settings()
+        set_team_theme(self.settings.get("team_theme"))
+        self.share_ok = core.set_shared_dir(self.settings.get("shared_dir", "")) or not self.settings.get("shared_dir")
+        self.store = core.Store(core.shared_path("공문일정.json"))
+        self.lex = core.load_lexicon(core.data_path("용어사전.txt"))
+        self._backup_ver = self.store.version
+
+    def check_previous_data(self, startup=False, ask_always=False, parent=None):
+        """일정이 비어 있으면 근처(압축을 한 겹 더 푼 바깥 폴더 등)와 자동 백업에서 예전 자료를 찾아 가져온다"""
+        parent = parent or self.root
+        found = core.find_previous_data()
+        if not found:
+            if ask_always:
+                messagebox.showinfo(APP_NAME, "근처 폴더와 자동 백업에서 예전 자료를 찾지 못했어요.\n\n"
+                                    "예전 '업무보조달력' 폴더 안의 공문일정.json · 설정.json · 공문정리 폴더를\n"
+                                    "이 프로그램 폴더로 복사해 주세요:\n%s" % core.data_dir(), parent=parent)
+            return False
+        for src, n, why, name in found[:3]:
+            msg = ("예전 자료를 찾았어요!\n\n위치: %s\n종류: %s\n일정: %d건\n\n"
+                   "이 자료를 지금 프로그램 폴더로 가져올까요?\n(일정 · 설정 · 용어사전 · 공문정리 폴더를 복사해요. 원본은 그대로 둬요)"
+                   % (src, why, n))
+            if self.store.events:
+                msg += "\n\n※ 지금 달력의 일정 %d건은 이 자료로 바뀌어요. (지금 것은 백업해 둬요)" % len(self.store.events)
+            if messagebox.askyesno(APP_NAME, msg, parent=parent):
+                try:
+                    copied = core.import_data(src, name)
+                except OSError as e:
+                    messagebox.showerror(APP_NAME, "가져오지 못했어요.\n%s" % e, parent=parent)
+                    return False
+                self.reload_data()
+                if not startup:
+                    if parent is not self.root:
+                        parent.destroy()                # 열려 있던 설정 창은 예전 값을 들고 있으니 닫는다
+                        parent = self.root
+                    self.apply_settings()
+                    self.refresh()
+                messagebox.showinfo(APP_NAME, "예전 자료를 가져왔어요!\n일정 %d건, 공문 파일 %d개" % (len(self.store.events), copied),
+                                    parent=parent)
+                return True
+        return False
+
+    def restore_backup(self, parent=None):
+        """자동 백업에서 날짜를 골라 되살린다"""
+        parent = parent or self.root
+        bk = core.list_backups()
+        if not bk:
+            messagebox.showinfo(APP_NAME, "아직 자동 백업이 없어요.", parent=parent)
+            return
+        win = tk.Toplevel(parent)
+        win.title("백업에서 되살리기")
+        win.transient(parent)
+        box = ttk.Frame(win, padding=12)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text="되살릴 날짜를 고르세요", font=(FONT, 10, "bold")).pack(anchor="w")
+        lb = tk.Listbox(box, height=min(10, len(bk)), width=40, font=(FONT, 10))
+        lb.pack(fill="both", expand=True, pady=8)
+        for _, d, n in bk:
+            lb.insert("end", "  %s   일정 %d건" % (d, n))
+        lb.selection_set(0)
+
+        def go():
+            sel = lb.curselection()
+            if not sel:
+                return
+            src, d, n = bk[sel[0]]
+            if not messagebox.askyesno(APP_NAME, "%s 백업(일정 %d건)으로 되살릴까요?\n지금 상태는 따로 백업해 둬요." % (d, n), parent=win):
+                return
+            try:
+                core.import_data(src)
+            except OSError as e:
+                messagebox.showerror(APP_NAME, "되살리지 못했어요.\n%s" % e, parent=win)
+                return
+            win.destroy()
+            self.reload_data()
+            p2 = parent
+            if p2 is not self.root:
+                p2.destroy()                            # 설정 창은 예전 값을 들고 있으니 닫는다
+                p2 = self.root
+            self.apply_settings()
+            self.refresh()
+            messagebox.showinfo(APP_NAME, "%s 백업으로 되살렸어요. (일정 %d건)" % (d, len(self.store.events)), parent=p2)
+        row = ttk.Frame(box)
+        row.pack(fill="x")
+        ttk.Button(row, text="되살리기", command=go).pack(side="right")
+        ttk.Button(row, text="취소", command=win.destroy).pack(side="right", padx=6)
+
     def quit_app(self):
+        try:
+            core.make_backup(force=True)                # 끌 때도 백업
+        except Exception:
+            pass
         self.save_widget_positions()
         self.tray_ok = False
         try:
@@ -3600,6 +3723,9 @@ class App:
                 new = self.watcher.check()
                 if new:
                     self.on_new_downloads(new)
+            if self._tick % 600 == 0 and self.store.version != self._backup_ver:   # 30분마다, 바뀐 게 있으면 백업
+                self._backup_ver = self.store.version
+                core.make_backup(force=True)
             if self._tick % 5 == 0 and self.store.changed_on_disk():   # 15초마다: 다른 사람이 고쳤나
                 self.store.reload()
                 self.refresh()
@@ -4127,6 +4253,7 @@ def selftest():
     """exe 를 만든 뒤 윈도우에서 실제로 켜 보는 검사 (--selftest). 결과는 selftest.log 에 적는다."""
     import traceback
     out = []
+    App.SELFTEST = True
     try:
         for mod in ("gongmun_pdf", "gongmun_xlsx", "gongmun_kcal", "gongmun_rename", "gongmun_system"):
             __import__(mod)
