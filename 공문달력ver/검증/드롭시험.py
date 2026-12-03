@@ -75,7 +75,7 @@ def drag_to(x, y):
     t = threading.Thread(target=wiggle, args=(stop,), daemon=True)
     t.start()
     try:
-        res = pythoncom.DoDragDrop(data_object(sample), wrap(DropSource(), pythoncom.IID_IDropSource), win32con.DROPEFFECT_COPY)
+        res = pythoncom.DoDragDrop(data_object(sample), wrap(DropSource(), pythoncom.IID_IDropSource), 1)                     # DROPEFFECT_COPY
     except pythoncom.com_error as e:
         res = e
     stop.set()
@@ -86,11 +86,31 @@ def add_dialog():
     return win32gui.FindWindow(None, "공문 추가")
 
 
+def kill_app():
+    subprocess.run(["taskkill", "/F", "/IM", "업무보조달력.exe"], capture_output=True)
+
+
+def minimize_others():
+    """시험 화면을 가리는 창(콘솔 등)을 내린다"""
+    def cb(h, _):
+        if win32gui.IsWindowVisible(h) and win32gui.GetClassName(h) not in ("Progman", "WorkerW", "Shell_TrayWnd") \
+                and win32gui.GetWindowText(h):
+            try:
+                win32gui.ShowWindow(h, win32con.SW_MINIMIZE)
+            except Exception:
+                pass
+        return True
+    win32gui.EnumWindows(cb, None)
+
+
 pythoncom.OleInitialize()
+kill_app()
+minimize_others()
 p = subprocess.Popen([exe, "--widget"], cwd=app_dir)
 time.sleep(12)
 fails = []
-for name, cfg, pt in (("바탕화면 달력 위젯", DESK, (DESK["x"] + DESK["w"] // 2, DESK["y"] + DESK["h"] // 2)),
+try:
+  for name, cfg, pt in (("바탕화면 달력 위젯", DESK, (DESK["x"] + DESK["w"] // 2, DESK["y"] + DESK["h"] // 2)),
                       ("목록 위젯", LIST, (LIST["x"] + 120, LIST["y"] + 150))):
     print(name)
     drag_to(*pt)
@@ -105,6 +125,8 @@ for name, cfg, pt in (("바탕화면 달력 위젯", DESK, (DESK["x"] + DESK["w"
     else:
         win32gui.PostMessage(h, win32con.WM_CLOSE, 0, 0)
         time.sleep(2)
-p.kill()
+finally:
+    p.kill()
+    kill_app()
 print("실패:", fails if fails else "없음")
 sys.exit(1 if fails else 0)
