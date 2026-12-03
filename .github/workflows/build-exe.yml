@@ -95,6 +95,30 @@ jobs:
           if not log.rstrip().endswith("OK"):
               sys.exit(1)
 
+      - name: 끌어 놓기 시험 준비
+        run: pip install pywin32
+
+      - name: (참고) 예전 빌드에 끌어 놓기
+        continue-on-error: true
+        shell: python
+        run: |
+          import os, zipfile, subprocess, sys
+          z = os.path.join("공문달력ver", "배포", "업무보조달력.zip")
+          out = os.path.join(os.environ["RUNNER_TEMP"], "old_app")
+          zipfile.ZipFile(z).extractall(out)
+          r = subprocess.run([sys.executable, os.path.join("공문달력ver", "검증", "드롭시험.py"), os.path.join(out, "업무보조달력")], timeout=180)
+          sys.exit(r.returncode)
+
+      - name: 바탕화면 위젯 · 목록 위젯에 PDF 끌어 놓기 시험
+        shell: python
+        run: |
+          import os, shutil, subprocess, sys
+          dist = os.path.join("공문달력ver", "달력", "dist", "GongmunCalendar")
+          test = os.path.join(os.environ["RUNNER_TEMP"], "drop_app")
+          shutil.copytree(dist, test)
+          r = subprocess.run([sys.executable, os.path.join("공문달력ver", "검증", "드롭시험.py"), test], timeout=180)
+          sys.exit(r.returncode)
+
       - name: Zip
         shell: python
         run: |

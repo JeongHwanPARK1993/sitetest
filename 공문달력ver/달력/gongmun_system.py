@@ -71,6 +71,10 @@ def enable_file_drop(win, on_drop):
         except Exception:
             pass
         shell32.DragAcceptFiles(hwnd, True)
+        try:                                            # 정식 드롭 대상도 등록 (바탕화면에 붙인 위젯은 이게 있어야 바탕화면이 파일을 가로채지 않는다)
+            win._ole_drop_ref = register_ole_drop(hwnd, sink.put)
+        except Exception:
+            win._ole_drop_ref = None
 
         def poll():
             try:
@@ -84,6 +88,132 @@ def enable_file_drop(win, on_drop):
         return True
     except Exception:
         return False
+
+
+# ──────────────────────────────────────────────────────────────
+# 1-2. OLE 드롭 대상 (IDropTarget)
+#   윈도우는 파일을 끌어 놓을 때 마우스 아래 창부터 '부모/주인' 쪽으로 올라가며 드롭 대상을 찾는다.
+#   바탕화면에 붙인 위젯은 주인이 바탕화면(Progman)이라, 위젯이 드롭 대상을 등록하지 않으면
+#   바탕화면이 파일을 받아 가 버린다. 그래서 위젯 창에 직접 드롭 대상을 등록한다.
+# ──────────────────────────────────────────────────────────────
+def register_ole_drop(hwnd, on_paths):
+    import ctypes
+    from ctypes import wintypes, c_void_p, c_ulong, c_long, c_ushort, c_ubyte, c_uint64, POINTER, Structure, WINFUNCTYPE
+
+    ole32, shell32 = ctypes.windll.ole32, ctypes.windll.shell32
+    hr = ole32.OleInitialize(None)
+    if hr not in (0, 1):                                # S_OK / S_FALSE(이미 초기화됨)
+        return None
+
+    class GUID(Structure):
+        _fields_ = [("Data1", c_ulong), ("Data2", c_ushort), ("Data3", c_ushort), ("Data4", c_ubyte * 8)]
+
+    class FORMATETC(Structure):
+        _fields_ = [("cfFormat", c_ushort), ("ptd", c_void_p), ("dwAspect", wintypes.DWORD),
+                    ("lindex", c_long), ("tymed", wintypes.DWORD)]
+
+    class STGMEDIUM(Structure):
+        _fields_ = [("tymed", wintypes.DWORD), ("hGlobal", c_void_p), ("pUnkForRelease", c_void_p)]
+
+    S_OK, E_NOINTERFACE, CF_HDROP, DROPEFFECT_COPY = 0, -2147467262, 15, 1
+    IUNKNOWN = (0x00000000, 0x0000, 0x0000, (0xC0, 0, 0, 0, 0, 0, 0, 0x46))
+    IDROPTARGET = (0x00000122, 0x0000, 0x0000, (0xC0, 0, 0, 0, 0, 0, 0, 0x46))
+
+    QI = WINFUNCTYPE(c_long, c_void_p, POINTER(GUID), POINTER(c_void_p))
+    REF = WINFUNCTYPE(c_ulong, c_void_p)
+    ENTER = WINFUNCTYPE(c_long, c_void_p, c_void_p, wintypes.DWORD, c_uint64, POINTER(wintypes.DWORD))
+    OVER = WINFUNCTYPE(c_long, c_void_p, wintypes.DWORD, c_uint64, POINTER(wintypes.DWORD))
+    LEAVE = WINFUNCTYPE(c_long, c_void_p)
+    DROP = ENTER
+
+    class VTBL(Structure):
+        _fields_ = [("QueryInterface", QI), ("AddRef", REF), ("Release", REF), ("DragEnter", ENTER),
+                    ("DragOver", OVER), ("DragLeave", LEAVE), ("Drop", DROP)]
+
+    class OBJ(Structure):
+        _fields_ = [("lpVtbl", POINTER(VTBL))]
+
+    GETDATA = WINFUNCTYPE(c_long, c_void_p, POINTER(FORMATETC), POINTER(STGMEDIUM))
+    QUERYGETDATA = WINFUNCTYPE(c_long, c_void_p, POINTER(FORMATETC))
+    shell32.DragQueryFileW.argtypes = [c_void_p, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+    shell32.DragQueryFileW.restype = wintypes.UINT
+    ole32.ReleaseStgMedium.argtypes = [POINTER(STGMEDIUM)]
+    ole32.RegisterDragDrop.argtypes = [wintypes.HWND, c_void_p]
+    ole32.RevokeDragDrop.argtypes = [wintypes.HWND]
+    state = {"ok": False}
+
+    def fmt():
+        return FORMATETC(CF_HDROP, None, 1, -1, 1)      # 파일 목록, 내용, HGLOBAL
+
+    def vmethod(obj, index, proto):
+        vtbl = ctypes.cast(obj, POINTER(POINTER(c_void_p)))[0]
+        return proto(vtbl[index])
+
+    def has_files(data):
+        try:
+            f = fmt()
+            return vmethod(data, 5, QUERYGETDATA)(data, ctypes.byref(f)) == S_OK    # IDataObject::QueryGetData
+        except Exception:
+            return False
+
+    def same(g, t):
+        return (g.Data1, g.Data2, g.Data3, tuple(g.Data4)) == t
+
+    def qi(this, riid, ppv):
+        if same(riid.contents, IUNKNOWN) or same(riid.contents, IDROPTARGET):
+            ppv[0] = this
+            return S_OK
+        ppv[0] = None
+        return E_NOINTERFACE
+
+    def addref(this):
+        return 1
+
+    def release(this):
+        return 1
+
+    def enter(this, data, keys, pt, effect):
+        state["ok"] = bool(data) and has_files(data)
+        effect[0] = DROPEFFECT_COPY if state["ok"] else 0
+        return S_OK
+
+    def over(this, keys, pt, effect):
+        effect[0] = DROPEFFECT_COPY if state["ok"] else 0
+        return S_OK
+
+    def leave(this):
+        state["ok"] = False
+        return S_OK
+
+    def drop(this, data, keys, pt, effect):
+        effect[0] = 0
+        try:
+            f, med = fmt(), STGMEDIUM()
+            if vmethod(data, 3, GETDATA)(data, ctypes.byref(f), ctypes.byref(med)) == S_OK:   # IDataObject::GetData
+                try:
+                    paths = []
+                    count = shell32.DragQueryFileW(med.hGlobal, 0xFFFFFFFF, None, 0)
+                    for i in range(count):
+                        n = shell32.DragQueryFileW(med.hGlobal, i, None, 0)
+                        buf = ctypes.create_unicode_buffer(n + 1)
+                        shell32.DragQueryFileW(med.hGlobal, i, buf, n + 1)
+                        paths.append(buf.value)
+                finally:
+                    ole32.ReleaseStgMedium(ctypes.byref(med))
+                if paths:
+                    on_paths(paths)
+                    effect[0] = DROPEFFECT_COPY
+        except Exception:
+            pass
+        state["ok"] = False
+        return S_OK
+
+    vt = VTBL(QI(qi), REF(addref), REF(release), ENTER(enter), OVER(over), LEAVE(leave), DROP(drop))
+    obj = OBJ(ctypes.pointer(vt))
+    ole32.RevokeDragDrop(hwnd)
+    if ole32.RegisterDragDrop(hwnd, ctypes.byref(obj)) != S_OK:
+        return None
+    return (vt, obj)                                    # 가비지 수집 방지 (창이 살아 있는 동안 들고 있어야 함)
 
 
 def expand_paths(paths, exts=(".pdf", ".hwpx", ".txt")):
